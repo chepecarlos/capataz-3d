@@ -45,7 +45,26 @@ Catalogo/                      ← CATALOG_DIR (NAS, mounted read-only)
 CapaTaz does not guess from file names: it sends each file to FDM Monster's `POST /api/v2/file-storage/analyze`,
 which reads the slicer header (printer model, material, time, grams) with FDM Monster's own parsers and **stores
 nothing**. The result is kept in `data/catalog-index.json`; a file is analyzed again only when it changes.
-Hidden folders and Synology's `@eaDir` are skipped.
+Hidden folders, Synology's `@eaDir` and `#recycle` / `#snapshot` are skipped.
+
+### Products from print-tool projects
+
+When a folder has a [print-tool](https://github.com/chepecarlos/print-tool) project file (`.printtool/info.md`),
+that folder is the product of every print file below it (the nearest one wins). Each size or variant of a model is
+then its own product, with its print-tool data:
+
+```
+4.Venta/1.Alcansilla/01.Pokebola_Alcansilla/03.Gcode/
+├── 10cm/.printtool/info.md    ← "Pokebola · 10 cm", Dolibarr id 30
+│   └── MK4S/pokebola10_MK4SMMU3.gcode
+└── 15cm/.printtool/info.md    ← "Pokebola · 15 cm", Dolibarr id 29
+    └── pokebola15_COREONE.gcode
+```
+
+From `info.md` CapaTaz reads `nombre`, `propiedad` (the size), `id_producto_dolibarr` (or `idProductoDolibarr`),
+`sku`, `tipo`, `cantidad` (pieces per print) and `precio_venta`, on every refresh. It never writes them.
+Files outside any project belong to the first `CATALOG_PRODUCT_DEPTH` folder levels (2 for `Category/Product`),
+shown without their sorting number (`16.Navidad` → `Navidad`).
 
 That route is in the fork [chepecarlos/fdm-monster](https://github.com/chepecarlos/fdm-monster), branch
 `feat/analyze-without-storing` (to be proposed to the official FDM Monster). Without it, `refresh_catalog` says so.
@@ -82,6 +101,9 @@ share is already mounted on the Pi, replace `catalog:/catalog:ro` with `/mnt/nas
 | `FDM_API_KEY` | | Only when FDM Monster has login enabled |
 | `CATALOG_DIR` | `/catalog` | Catalog folder inside the container |
 | `CATALOG_IGNORE` | | Folder names to skip, comma separated |
+| `CATALOG_EXTENSIONS` | `.gcode,.bgcode,.3mf` | Print files to index (`.gcode,.bgcode` leaves out unsliced 3MF projects) |
+| `CATALOG_PRODUCT_DEPTH` | `1` | Folder levels that make a product when no print-tool project is above a file |
+| `NFS_VERSION` | `4` | NFS version of the compose mount (3 if the Synology has NFSv4 off) |
 | `DATA_DIR` | `/data` | Where the index is kept |
 | `ANALYZE_TIMEOUT_MS` | `120000` | Time FDM Monster has to analyze one file |
 | `PORT` | `3010` | MCP port, **without authentication**: keep it on localhost or the LAN |

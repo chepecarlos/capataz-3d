@@ -43,6 +43,14 @@ before(async () => {
   write("Llavero Pokeball/@eaDir/thumb.gcode", "ignored");
   write("pedidos/cliente_ana.gcode", gcode("MK4", "PETG", 50, "3h"));
   write("Pikachu/notes.txt", "not a print file");
+  write("#recycle/old.gcode", gcode("MK4", "PLA", 1, "1m"));
+  // print-tool projects: each size is its own product, the nearest project above a file wins
+  write("Alcancia/Pokebola/03.Gcode/15cm/.printtool/info.md",
+    "---\nnombre: Pokebola\npropiedad: 15 cm\nid_producto_dolibarr: 29\ncantidad: 1\nprecio_venta: 15.0\nsku: ''\n...\n");
+  write("Alcancia/Pokebola/03.Gcode/15cm/MK4S/pokebola15_mk4.gcode", gcode("MK4", "PLA", 120, "5h"));
+  write("Alcancia/Pokebola/03.Gcode/10cm/.printtool/info.md",
+    "---\nnombre: null\npropiedad: 10 cm\nidProductoDolibarr: 30\ncantidad: 2\n...\n");
+  write("Alcancia/Pokebola/03.Gcode/10cm/pokebola10_u1.gcode", gcode("U1", "PLA", 60, "3h"));
 
   const app = express();
   app.post("/api/v2/file-storage/analyze", express.raw({ type: "*/*", limit: "10mb" }), (req, res) => {
@@ -76,12 +84,14 @@ after(() => {
 
 test("refresh_catalog analyzes the print files once, skipping orders and Synology folders", async () => {
   const r = await tools.refresh_catalog({});
-  assert.equal(r.files, 3);
-  assert.equal(r.analyzed, 3);
+  assert.equal(r.files, 5);
+  assert.equal(r.analyzed, 5);
   assert.equal(r.pending, 0);
+  assert.equal(r.printToolProjects, 2);
+  assert.equal(r.products, 4);
   const again = await tools.refresh_catalog({});
   assert.equal(again.analyzed, 0);
-  assert.equal(analyzeCalls, 3);
+  assert.equal(analyzeCalls, 5);
 });
 
 test("search_catalog filters by name and model", async () => {
@@ -89,6 +99,22 @@ test("search_catalog filters by name and model", async () => {
   assert.equal(r.total, 1);
   assert.equal(r.files[0].product, "Pikachu");
   assert.equal(r.files[0].time, "1 h 50 min");
+});
+
+test("a print-tool project is the product of the files below it, with its size and Dolibarr id", async () => {
+  const r = await tools.search_catalog({ text: "pokebola" });
+  assert.equal(r.total, 2);
+  const big = r.files.find((f) => f.file.includes("15cm"));
+  assert.equal(big.product, "Pokebola · 15 cm");
+  assert.equal(big.dolibarrId, 29);
+  assert.equal(big.piecesPerPrint, 1);
+  const small = r.files.find((f) => f.file.includes("10cm"));
+  assert.equal(small.product, "Pokebola · 10 cm"); // no name: the product folder above 03.Gcode
+  assert.equal(small.dolibarrId, 30);
+  assert.equal((await tools.search_catalog({ text: "pokebola 15" })).total, 1);
+  const missing = await tools.missing_gcodes({ text: "pokebola" });
+  assert.deepEqual(missing.missing.find((m) => m.product === "Pokebola · 15 cm").missingFor.sort(), ["Prusa CORE One", "U1"]);
+  assert.equal(missing.missing.find((m) => m.product === "Pokebola · 10 cm").dolibarrId, 30);
 });
 
 test("missing_gcodes says Pikachu has nothing for the MK4", async () => {

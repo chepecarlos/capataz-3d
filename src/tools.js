@@ -35,6 +35,9 @@ function clean(obj) {
 
 const fileRow = (e) => ({
   product: e.product,
+  dolibarrId: e.dolibarrId,
+  sku: e.sku,
+  piecesPerPrint: e.piecesPerPrint,
   file: e.file,
   printerModel: e.printerModel,
   material: e.material,
@@ -75,12 +78,13 @@ const tools = [
     name: "search_catalog",
     title: "Search the catalog",
     description:
-      "Ready files of the catalog: product (its folder), file, the printer model it was sliced for, material, " +
-      "time and grams. Filter by words of the product or file name, by printer model and by material.",
+      "Ready files of the catalog: product (with its size, Dolibarr id, SKU and pieces per print when the product " +
+      "folder has a print-tool project), file, the printer model it was sliced for, material, time and grams. " +
+      "Filter by words of the product, SKU or file name, by printer model and by material.",
     inputSchema: {
       type: "object",
       properties: {
-        text: { type: "string", description: "Words of the product or file name, e.g. 'pikachu'" },
+        text: { type: "string", description: "Words of the product, SKU or file name, e.g. 'pokebola 15'" },
         printer_model: { type: "string", description: "Only files sliced for this model, e.g. 'MK4'" },
         material: { type: "string", description: "e.g. 'PLA', 'PETG'" },
         limit: { type: "integer", minimum: 1, maximum: 200, description: "Default 50" },
@@ -89,7 +93,7 @@ const tools = [
     annotations: { readOnlyHint: true },
     handler: async ({ text, printer_model, material, limit = 50 }) => {
       let list = await ready();
-      if (text) list = list.filter((e) => matchesAll(e.file, text));
+      if (text) list = list.filter((e) => matchesAll(`${e.product} ${e.sku || ""} ${e.file}`, text));
       if (printer_model) list = list.filter((e) => modelMatch(printer_model, e.printerModel) === "match");
       if (material) list = list.filter((e) => lowerMaterial(e).includes(material.toLowerCase()));
       list.sort((a, b) => a.product.localeCompare(b.product) || a.file.localeCompare(b.file));
@@ -102,7 +106,7 @@ const tools = [
     description:
       "Products of the catalog that have no ready file for a printer model, e.g. 'Pikachu has nothing for the MK4'. " +
       "By default it checks the models of the farm's printers (the fork's Machine model field); give printer_model " +
-      "to check only one. Products are the first-level folders of the catalog.",
+      "to check only one. A product is a print-tool project (each size or variant apart) or else a product folder.",
     inputSchema: {
       type: "object",
       properties: {
@@ -129,14 +133,16 @@ const tools = [
       }
       const products = new Map();
       for (const e of list) {
-        if (text && !matchesAll(e.product, text)) continue;
-        if (!products.has(e.product)) products.set(e.product, new Set());
-        if (e.printerModel) products.get(e.product).add(normModel(e.printerModel));
+        if (text && !matchesAll(`${e.product} ${e.sku || ""}`, text)) continue;
+        if (!products.has(e.productDir)) {
+          products.set(e.productDir, { product: e.product, dolibarrId: e.dolibarrId, have: new Set() });
+        }
+        if (e.printerModel) products.get(e.productDir).have.add(normModel(e.printerModel));
       }
       const missing = [];
-      for (const [product, have] of [...products].sort((a, b) => a[0].localeCompare(b[0]))) {
-        const lacks = models.filter((m) => !have.has(normModel(m)));
-        if (lacks.length) missing.push({ product, missingFor: lacks });
+      for (const p of [...products.values()].sort((a, b) => a.product.localeCompare(b.product))) {
+        const lacks = models.filter((m) => !p.have.has(normModel(m)));
+        if (lacks.length) missing.push({ product: p.product, dolibarrId: p.dolibarrId, missingFor: lacks });
       }
       return clean({ models, modelsFrom, productsChecked: products.size, missing });
     },
@@ -189,11 +195,11 @@ const tools = [
 
 const INSTRUCTIONS =
   "CapaTaz 3D, the foreman of the print farm: it knows which printers are idle (FDM Monster) and which ready " +
-  "G-codes of the catalog (a NAS folder, one folder per product) fit each printer model. To decide what an idle " +
+  "G-codes of the catalog (a NAS folder; a product is a print-tool project with its size and Dolibarr id, or a product folder) fit each printer model. To decide what an idle " +
   "printer should print use suggest_prints; to find a file, search_catalog; to see which products lack a G-code " +
   "for a machine, missing_gcodes. If the index is empty or old, call refresh_catalog. CapaTaz is read-only and " +
   "does not know stock or filament yet: when Dolibarr, Spoolman or Notion tools are available, use them to rank " +
-  "the options (low stock and upcoming events first, enough filament loaded) and recommend two or three. A " +
+  "the options (low stock and upcoming events first, enough filament loaded) and recommend two or three; the dolibarrId of a product is its Dolibarr product id. A " +
   "catalog file is not in FDM Monster until someone uploads it there. Answer in the user's language.";
 
 module.exports = { tools, INSTRUCTIONS };

@@ -10,6 +10,8 @@ services:
       - FDM_API_KEY=${FDM_API_KEY:-}
       - CATALOG_DIR=/catalog
       - CATALOG_IGNORE=${CATALOG_IGNORE:-}
+      - CATALOG_EXTENSIONS=${CATALOG_EXTENSIONS:-.gcode,.bgcode,.3mf}
+      - CATALOG_PRODUCT_DEPTH=${CATALOG_PRODUCT_DEPTH:-1}
       - DATA_DIR=/data
       - TZ=America/El_Salvador
     volumes:
@@ -25,5 +27,5 @@ volumes:
     driver: local
     driver_opts:
       type: nfs
-      o: "addr=${NAS_IP},ro,nfsvers=4,soft,nolock"
+      o: "addr=${NAS_IP},ro,nfsvers=${NFS_VERSION:-4},soft,nolock"
       device: ":${NAS_CATALOG_PATH}"
