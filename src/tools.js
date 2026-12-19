@@ -1,0 +1,199 @@
+// Tools of CapaTaz 3D, stage 1: the printers (FDM Monster) and the catalog of ready files (NAS).
+// Read-only: CapaTaz never queues, starts or stops anything. Stock (Dolibarr), filament (Spoolman) and
+// events (Notion) come in later stages; meanwhile Claude can cross the answers with those MCP servers.
+const catalog = require("./catalog.js");
+const { farm, isIdle, normModel, modelMatch } = require("./farm.js");
+
+const norm = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+  .replace(/[_\-.\/\\]+/g, " ").replace(/\s+/g, " ").trim();
+const matchesAll = (haystack, text) => {
+  const h = norm(haystack);
+  return norm(text).split(" ").filter(Boolean).every((w) => h.includes(w));
+};
+
+function duration(minutes) {
+  if (minutes === null || minutes === undefined) return undefined;
+  const m = Math.max(0, Math.round(minutes));
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
+}
+
+function clean(obj) {
+  if (Array.isArray(obj)) return obj.map(clean);
+  if (!obj || typeof obj !== "object") return obj;
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    const c = clean(v);
+    if (c === null || c === undefined || c === "") continue;
+    if (Array.isArray(c) && c.length === 0) continue;
+    if (typeof c === "object" && !Array.isArray(c) && Object.keys(c).length === 0) continue;
+    out[k] = c;
+  }
+  return out;
+}
+
+const fileRow = (e) => ({
+  product: e.product,
+  file: e.file,
+  printerModel: e.printerModel,
+  material: e.material,
+  time: duration(e.minutes),
+  grams: e.grams,
+  error: e.error,
+});
+
+const lowerMaterial = (e) => String(e.material || "").toLowerCase();
+
+async function ready() {
+  const list = await catalog.entries();
+  if (!list.length) {
+    throw new Error("The catalog index is empty: call refresh_catalog first (and check that the NAS folder is mounted)");
+  }
+  return list;
+}
+
+const tools = [
+  {
+    name: "refresh_catalog",
+    title: "Refresh the catalog index",
+    description:
+      "Scans the catalog folder of the NAS and has FDM Monster analyze the new or changed G-code, bgcode and 3MF " +
+      "files (printer model, material, time, grams). Files already analyzed are skipped, so it is cheap to call " +
+      "again. Analyzes at most max_files per call: call again while 'pending' is above 0.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        max_files: { type: "integer", minimum: 1, maximum: 500, description: "Files to analyze in this call (default 100)" },
+        retry_errors: { type: "boolean", description: "Analyze again the files that failed before" },
+      },
+    },
+    annotations: { readOnlyHint: true, idempotentHint: true },
+    handler: async ({ max_files, retry_errors }) => catalog.refresh({ maxFiles: max_files || 100, retryErrors: !!retry_errors }),
+  },
+  {
+    name: "search_catalog",
+    title: "Search the catalog",
+    description:
+      "Ready files of the catalog: product (its folder), file, the printer model it was sliced for, material, " +
+      "time and grams. Filter by words of the product or file name, by printer model and by material.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "Words of the product or file name, e.g. 'pikachu'" },
+        printer_model: { type: "string", description: "Only files sliced for this model, e.g. 'MK4'" },
+        material: { type: "string", description: "e.g. 'PLA', 'PETG'" },
+        limit: { type: "integer", minimum: 1, maximum: 200, description: "Default 50" },
+      },
+    },
+    annotations: { readOnlyHint: true },
+    handler: async ({ text, printer_model, material, limit = 50 }) => {
+      let list = await ready();
+      if (text) list = list.filter((e) => matchesAll(e.file, text));
+      if (printer_model) list = list.filter((e) => modelMatch(printer_model, e.printerModel) === "match");
+      if (material) list = list.filter((e) => lowerMaterial(e).includes(material.toLowerCase()));
+      list.sort((a, b) => a.product.localeCompare(b.product) || a.file.localeCompare(b.file));
+      return clean({ total: list.length, files: list.slice(0, limit).map(fileRow) });
+    },
+  },
+  {
+    name: "missing_gcodes",
+    title: "G-codes missing per printer model",
+    description:
+      "Products of the catalog that have no ready file for a printer model, e.g. 'Pikachu has nothing for the MK4'. " +
+      "By default it checks the models of the farm's printers (the fork's Machine model field); give printer_model " +
+      "to check only one. Products are the first-level folders of the catalog.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        printer_model: { type: "string", description: "Check only this model, e.g. 'MK4'" },
+        text: { type: "string", description: "Only products whose name has these words" },
+      },
+    },
+    annotations: { readOnlyHint: true },
+    handler: async ({ printer_model, text }) => {
+      const list = await ready();
+      let models;
+      let modelsFrom;
+      if (printer_model) {
+        models = [printer_model];
+        modelsFrom = "argument";
+      } else {
+        const rows = await farm().catch(() => []);
+        models = [...new Map(rows.filter((r) => r.model).map((r) => [normModel(r.model), r.model])).values()];
+        modelsFrom = "farm printers";
+        if (!models.length) {
+          models = [...new Map(list.filter((e) => e.printerModel).map((e) => [normModel(e.printerModel), e.printerModel])).values()];
+          modelsFrom = "catalog files (no printer has a machine model set)";
+        }
+      }
+      const products = new Map();
+      for (const e of list) {
+        if (text && !matchesAll(e.product, text)) continue;
+        if (!products.has(e.product)) products.set(e.product, new Set());
+        if (e.printerModel) products.get(e.product).add(normModel(e.printerModel));
+      }
+      const missing = [];
+      for (const [product, have] of [...products].sort((a, b) => a[0].localeCompare(b[0]))) {
+        const lacks = models.filter((m) => !have.has(normModel(m)));
+        if (lacks.length) missing.push({ product, missingFor: lacks });
+      }
+      return clean({ models, modelsFrom, productsChecked: products.size, missing });
+    },
+  },
+  {
+    name: "suggest_prints",
+    title: "What can an idle printer print",
+    description:
+      "For each idle printer (free and with an empty queue), the ready catalog files sliced for its model, so it " +
+      "does not sit doing nothing. Optionally only one printer, a material or a maximum time. CapaTaz does not " +
+      "know the stock yet: cross the options with Dolibarr (low stock, upcoming orders) and Spoolman (enough " +
+      "filament) when those tools are available, then recommend two or three.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        printer: { type: "string", description: "Only this printer (words of its name), even if it is busy" },
+        material: { type: "string", description: "Only files of this material, e.g. the one loaded" },
+        max_hours: { type: "number", minimum: 0.1, description: "Only files that print in this time or less" },
+        per_printer: { type: "integer", minimum: 1, maximum: 50, description: "Options per printer (default 15)" },
+      },
+    },
+    annotations: { readOnlyHint: true },
+    handler: async ({ printer, material, max_hours, per_printer = 15 }) => {
+      const [rows, list] = await Promise.all([farm(), ready()]);
+      const targets = printer ? rows.filter((r) => matchesAll(r.name, printer)) : rows.filter(isIdle);
+      if (printer && !targets.length) throw new Error(`No printer matches "${printer}"`);
+      const busy = printer ? [] : rows.filter((r) => !isIdle(r)).map((r) => ({ name: r.name, state: r.state, queued: r.queued }));
+      const printersOut = targets.map((p) => {
+        if (!p.model) {
+          return { printer: p.name, state: p.state, note: "No machine model set on this printer in FDM Monster: CapaTaz cannot tell which files fit it" };
+        }
+        let fits = list.filter((e) => !e.error && modelMatch(p.model, e.printerModel) === "match");
+        if (material) fits = fits.filter((e) => lowerMaterial(e).includes(material.toLowerCase()));
+        if (max_hours) fits = fits.filter((e) => e.minutes !== undefined && e.minutes <= max_hours * 60);
+        fits.sort((a, b) => a.product.localeCompare(b.product) || (a.minutes ?? 1e9) - (b.minutes ?? 1e9));
+        return {
+          printer: p.name,
+          model: p.model,
+          state: p.state,
+          queued: p.queued,
+          lastFile: p.lastFile,
+          options: fits.length,
+          files: fits.slice(0, per_printer).map(fileRow),
+        };
+      });
+      return clean({ idle: printersOut, busy });
+    },
+  },
+];
+
+const INSTRUCTIONS =
+  "CapaTaz 3D, the foreman of the print farm: it knows which printers are idle (FDM Monster) and which ready " +
+  "G-codes of the catalog (a NAS folder, one folder per product) fit each printer model. To decide what an idle " +
+  "printer should print use suggest_prints; to find a file, search_catalog; to see which products lack a G-code " +
+  "for a machine, missing_gcodes. If the index is empty or old, call refresh_catalog. CapaTaz is read-only and " +
+  "does not know stock or filament yet: when Dolibarr, Spoolman or Notion tools are available, use them to rank " +
+  "the options (low stock and upcoming events first, enough filament loaded) and recommend two or three. A " +
+  "catalog file is not in FDM Monster until someone uploads it there. Answer in the user's language.";
+
+module.exports = { tools, INSTRUCTIONS };

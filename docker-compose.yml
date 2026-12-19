@@ -1,0 +1,29 @@
+# CapaTaz 3D on the Raspberry Pi. Values come from .env (see .env.example).
+services:
+  capataz:
+    build: .
+    container_name: capataz-3d
+    ports:
+      - "127.0.0.1:3010:3010"   # no authentication: keep it local (or LAN only)
+    environment:
+      - FDM_URL=${FDM_URL}
+      - FDM_API_KEY=${FDM_API_KEY:-}
+      - CATALOG_DIR=/catalog
+      - CATALOG_IGNORE=${CATALOG_IGNORE:-}
+      - DATA_DIR=/data
+      - TZ=America/El_Salvador
+    volumes:
+      - catalog:/catalog:ro      # the NAS, read-only: CapaTaz can never change or delete a file
+      - ./data:/data             # the index (catalog-index.json)
+    restart: unless-stopped
+
+volumes:
+  # Docker mounts the Synology share by NFS itself: nothing to add to /etc/fstab.
+  # In DSM: Control Panel > File Services > NFS on, and in the shared folder's NFS permissions
+  # allow the Pi's IP, read-only.
+  catalog:
+    driver: local
+    driver_opts:
+      type: nfs
+      o: "addr=${NAS_IP},ro,nfsvers=4,soft,nolock"
+      device: ":${NAS_CATALOG_PATH}"

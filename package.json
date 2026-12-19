@@ -1,0 +1,30 @@
+{
+  "name": "capataz-3d",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CapaTaz 3D: the foreman of a 3D print farm. An MCP server that knows which printer is free and which ready G-codes in your catalog it can print.",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.28.0",
+    "express": "5.2.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/chepecarlos/capataz-3d.git"
+  },
+  "keywords": [
+    "mcp",
+    "fdm-monster",
+    "3d-printing",
+    "print-farm",
+    "claude"
+  ]
+}
