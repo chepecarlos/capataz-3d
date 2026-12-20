@@ -12,6 +12,8 @@ services:
       - CATALOG_IGNORE=${CATALOG_IGNORE:-}
       - CATALOG_EXTENSIONS=${CATALOG_EXTENSIONS:-.gcode,.bgcode,.3mf}
       - CATALOG_PRODUCT_DEPTH=${CATALOG_PRODUCT_DEPTH:-1}
+      - DOLIBARR_URL=${DOLIBARR_URL:-}           # e.g. http://dolibarr-app/api/index.php (optional: stock and price)
+      - DOLIBARR_API_KEY=${DOLIBARR_API_KEY:-}
       - DATA_DIR=/data
       - TZ=America/El_Salvador
     volumes:

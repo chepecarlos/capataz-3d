@@ -27,6 +27,7 @@ Until stages 2–4 exist, Claude can cross CapaTaz's answers with the Dolibarr, 
 |---|---|
 | `suggest_prints` | For each idle printer (free, empty queue): the catalog files sliced for its model, with time, grams and material. Filters: one printer, material, maximum hours |
 | `search_catalog` | Catalog files by words of the name, printer model and material |
+| `production_needs` | What Dolibarr says must be made (virtual stock below desired or minimum), with the catalog files and printers that fit |
 | `missing_gcodes` | Products without a ready file for each printer model of the farm (or one model) |
 | `refresh_catalog` | Scans the NAS and analyzes new or changed files; analyzed files are skipped |
 
@@ -103,6 +104,8 @@ share is already mounted on the Pi, replace `catalog:/catalog:ro` with `/mnt/nas
 | `CATALOG_IGNORE` | | Folder names to skip, comma separated |
 | `CATALOG_EXTENSIONS` | `.gcode,.bgcode,.3mf` | Print files to index (`.gcode,.bgcode` leaves out unsliced 3MF projects) |
 | `CATALOG_PRODUCT_DEPTH` | `1` | Folder levels that make a product when no print-tool project is above a file |
+| `DOLIBARR_URL` | | Dolibarr API, e.g. `http://dolibarr-app/api/index.php` (optional: stock and price) |
+| `DOLIBARR_API_KEY` | | API key of a Dolibarr user with read rights on products and stock |
 | `NFS_VERSION` | `4` | NFS version of the compose mount (3 if the Synology has NFSv4 off) |
 | `DATA_DIR` | `/data` | Where the index is kept |
 | `ANALYZE_TIMEOUT_MS` | `120000` | Time FDM Monster has to analyze one file |

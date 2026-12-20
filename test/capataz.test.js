@@ -68,12 +68,25 @@ before(async () => {
   app.get("/api/v2/printer/2/socket", (_q, res) => res.json(socket({ operational: true, printing: true }, "x.gcode")));
   app.get("/api/v2/printer/3/socket", (_q, res) => res.json(socket({ operational: true }, null)));
   app.get("/api/v2/print-queue", (_q, res) => res.json({ items: [], totalPages: 1 }));
+  // Fake Dolibarr: 29 has 0 in stock and 1 unit in an open order, desired 2 -> make 3
+  app.get("/dolibarr/api/index.php/products", (req, res) => {
+    if (req.get("DOLAPIKEY") !== "doli-key") return res.status(401).end();
+    if (req.query.includestockdata !== "1") return res.status(400).end();
+    if (req.query.page !== "0") return res.status(404).end();
+    res.json([
+      { id: "29", ref: "POKE15", label: "Pokebola 15 cm", price_ttc: "15.00", stock_reel: "0", stock_theorique: "-1", seuil_stock_alerte: "1", desiredstock: "2" },
+      { id: "30", ref: "POKE10", label: "Pokebola 10 cm", price_ttc: "10.00", stock_reel: "5", stock_theorique: "5", seuil_stock_alerte: "2", desiredstock: "2" },
+      { id: "99", ref: "TAZA", label: "Taza", price_ttc: "8.00", stock_reel: "0", stock_theorique: null, seuil_stock_alerte: "1", desiredstock: null },
+    ]);
+  });
   await new Promise((r) => { server = app.listen(0, r); });
 
   process.env.FDM_URL = `http://127.0.0.1:${server.address().port}`;
   process.env.CATALOG_DIR = CATALOG;
   process.env.DATA_DIR = path.join(tmp, "data");
   process.env.CATALOG_IGNORE = "pedidos";
+  process.env.DOLIBARR_URL = `${process.env.FDM_URL}/dolibarr/api/index.php`;
+  process.env.DOLIBARR_API_KEY = "doli-key";
   tools = Object.fromEntries(require("../src/tools.js").tools.map((t) => [t.name, t.handler]));
 });
 
@@ -130,11 +143,31 @@ test("suggest_prints finds work for the idle printers only", async () => {
   const r = await tools.suggest_prints({});
   assert.deepEqual(r.idle.map((p) => p.printer).sort(), ["Core", "Lihua"]);
   const lihua = r.idle.find((p) => p.printer === "Lihua");
-  assert.equal(lihua.files[0].file, path.join("Llavero Pokeball", "pokeball_mk4.gcode"));
+  // the product Dolibarr says is missing comes first
+  assert.equal(lihua.files[0].product, "Pokebola · 15 cm");
+  assert.deepEqual(lihua.files[0].dolibarr, { stock: 0, inOrders: 1, minimum: 1, desired: 2, toMake: 3, price: 15 });
+  assert.equal(lihua.needed, 1);
+  assert.equal(lihua.files[1].file, path.join("Llavero Pokeball", "pokeball_mk4.gcode"));
+  const onlyNeeded = await tools.suggest_prints({ printer: "lihua", only_needed: true });
+  assert.equal(onlyNeeded.idle[0].files.length, 1);
   assert.equal(r.busy[0].name, "Maomao");
   assert.ok(!JSON.stringify(r).includes("secret"));
   const short = await tools.suggest_prints({ printer: "core", max_hours: 1 });
   assert.equal(short.idle[0].options, 0);
+});
+
+test("production_needs: what Dolibarr says must be made, with the catalog files and printers that fit", async () => {
+  const r = await tools.production_needs({});
+  assert.equal(r.toMake.length, 1);
+  const poke = r.toMake[0];
+  assert.equal(poke.dolibarrId, 29);
+  assert.equal(poke.toMake, 3);
+  assert.equal(poke.inOrders, 1);
+  assert.deepEqual(poke.catalogProducts, ["Pokebola · 15 cm"]);
+  assert.deepEqual(poke.printerModels, ["MK4"]);
+  assert.deepEqual(poke.printers.map((p) => [p.name, p.idle]), [["Lihua", true]]);
+  // stock 0 below its minimum 1, no file in the catalog
+  assert.deepEqual(r.withoutCatalog.map((p) => [p.ref, p.toMake]), [["TAZA", 1]]);
 });
 
 test("changed files are analyzed again and deleted ones leave the index", async () => {

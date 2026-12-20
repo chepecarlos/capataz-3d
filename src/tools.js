@@ -2,6 +2,7 @@
 // Read-only: CapaTaz never queues, starts or stops anything. Stock (Dolibarr), filament (Spoolman) and
 // events (Notion) come in later stages; meanwhile Claude can cross the answers with those MCP servers.
 const catalog = require("./catalog.js");
+const dolibarr = require("./dolibarr.js");
 const { farm, isIdle, normModel, modelMatch } = require("./farm.js");
 
 const norm = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
@@ -33,7 +34,24 @@ function clean(obj) {
   return out;
 }
 
-const fileRow = (e) => ({
+// Stock of a catalog entry's Dolibarr product (undefined without Dolibarr or without an id)
+const stockOf = (stock, e) => {
+  const d = stock && e.dolibarrId ? stock.get(Number(e.dolibarrId)) : undefined;
+  if (!d) return undefined;
+  return { stock: d.stock, inOrders: d.inOrders || undefined, minimum: d.minimum, desired: d.desired, toMake: d.toMake, price: d.price };
+};
+
+// Dolibarr stock, or a note saying why there is none (the catalog tools still answer without it)
+async function loadStock() {
+  if (!dolibarr.configured()) return { stock: null, stockNote: "Dolibarr is not configured: no stock or price" };
+  try {
+    return { stock: await dolibarr.products() };
+  } catch (e) {
+    return { stock: null, stockNote: `No stock from Dolibarr: ${e.message}` };
+  }
+}
+
+const fileRow = (e, stock) => ({
   product: e.product,
   dolibarrId: e.dolibarrId,
   sku: e.sku,
@@ -43,6 +61,7 @@ const fileRow = (e) => ({
   material: e.material,
   time: duration(e.minutes),
   grams: e.grams,
+  dolibarr: stockOf(stock, e),
   error: e.error,
 });
 
@@ -97,7 +116,8 @@ const tools = [
       if (printer_model) list = list.filter((e) => modelMatch(printer_model, e.printerModel) === "match");
       if (material) list = list.filter((e) => lowerMaterial(e).includes(material.toLowerCase()));
       list.sort((a, b) => a.product.localeCompare(b.product) || a.file.localeCompare(b.file));
-      return clean({ total: list.length, files: list.slice(0, limit).map(fileRow) });
+      const { stock, stockNote } = await loadStock();
+      return clean({ total: list.length, stockNote, files: list.slice(0, limit).map((e) => fileRow(e, stock)) });
     },
   },
   {
@@ -148,6 +168,61 @@ const tools = [
     },
   },
   {
+    name: "production_needs",
+    title: "What must be made (Dolibarr stock)",
+    description:
+      "Products Dolibarr says must be made: virtual stock (real stock minus open customer orders) below the " +
+      "desired stock, or the minimum when there is no desired stock. For each: stock, units in open orders, minimum, " +
+      "desired, how many to make, price, the catalog products (sizes) linked to it by the print-tool Dolibarr id, " +
+      "the printer models with a ready G-code and which farm printers fit. Also lists the products to make that have " +
+      "no file in the catalog. Needs Dolibarr configured.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "Only products whose name or ref has these words" },
+        include_without_catalog: { type: "boolean", description: "Also list products to make without catalog files (default true)" },
+      },
+    },
+    annotations: { readOnlyHint: true },
+    handler: async ({ text, include_without_catalog = true }) => {
+      if (!dolibarr.configured()) throw new Error("Dolibarr is not configured (DOLIBARR_URL and DOLIBARR_API_KEY)");
+      const [stock, list, rows] = await Promise.all([dolibarr.products({ fresh: true }), ready(), farm().catch(() => [])]);
+      const byId = new Map();
+      for (const e of list) {
+        if (e.error || !e.dolibarrId) continue;
+        const id = Number(e.dolibarrId);
+        if (!byId.has(id)) byId.set(id, { products: new Set(), models: new Map(), files: 0 });
+        const g = byId.get(id);
+        g.products.add(e.product);
+        g.files++;
+        if (e.printerModel) g.models.set(normModel(e.printerModel), e.printerModel);
+      }
+      const needed = [...stock.values()]
+        .filter((d) => d.toMake > 0 && (!text || matchesAll(`${d.label} ${d.ref}`, text)))
+        .sort((a, b) => b.toMake - a.toMake || String(a.label).localeCompare(String(b.label)));
+      const toMake = [];
+      const withoutCatalog = [];
+      for (const d of needed) {
+        const g = byId.get(d.dolibarrId);
+        const row = {
+          product: d.label, ref: d.ref, dolibarrId: d.dolibarrId, stock: d.stock, inOrders: d.inOrders || undefined,
+          minimum: d.minimum, desired: d.desired, toMake: d.toMake, price: d.price,
+        };
+        if (!g) { withoutCatalog.push(row); continue; }
+        const models = [...g.models.values()];
+        const printers = rows.filter((r) => r.model && models.some((m) => modelMatch(r.model, m) === "match"));
+        toMake.push({
+          ...row,
+          catalogProducts: [...g.products].sort(),
+          files: g.files,
+          printerModels: models,
+          printers: printers.map((r) => ({ name: r.name, idle: isIdle(r), state: r.state, queued: r.queued })),
+        });
+      }
+      return clean({ toMake, withoutCatalog: include_without_catalog ? withoutCatalog : undefined });
+    },
+  },
+  {
     name: "suggest_prints",
     title: "What can an idle printer print",
     description:
@@ -162,11 +237,13 @@ const tools = [
         material: { type: "string", description: "Only files of this material, e.g. the one loaded" },
         max_hours: { type: "number", minimum: 0.1, description: "Only files that print in this time or less" },
         per_printer: { type: "integer", minimum: 1, maximum: 50, description: "Options per printer (default 15)" },
+        only_needed: { type: "boolean", description: "Only products Dolibarr says must be made (stock below desired or minimum)" },
       },
     },
     annotations: { readOnlyHint: true },
-    handler: async ({ printer, material, max_hours, per_printer = 15 }) => {
-      const [rows, list] = await Promise.all([farm(), ready()]);
+    handler: async ({ printer, material, max_hours, per_printer = 15, only_needed }) => {
+      const [rows, list, { stock, stockNote }] = await Promise.all([farm(), ready(), loadStock()]);
+      const need = (e) => stockOf(stock, e)?.toMake || 0;
       const targets = printer ? rows.filter((r) => matchesAll(r.name, printer)) : rows.filter(isIdle);
       if (printer && !targets.length) throw new Error(`No printer matches "${printer}"`);
       const busy = printer ? [] : rows.filter((r) => !isIdle(r)).map((r) => ({ name: r.name, state: r.state, queued: r.queued }));
@@ -177,7 +254,9 @@ const tools = [
         let fits = list.filter((e) => !e.error && modelMatch(p.model, e.printerModel) === "match");
         if (material) fits = fits.filter((e) => lowerMaterial(e).includes(material.toLowerCase()));
         if (max_hours) fits = fits.filter((e) => e.minutes !== undefined && e.minutes <= max_hours * 60);
-        fits.sort((a, b) => a.product.localeCompare(b.product) || (a.minutes ?? 1e9) - (b.minutes ?? 1e9));
+        if (only_needed) fits = fits.filter((e) => need(e) > 0);
+        // What Dolibarr says is missing first (most missing first), then by product and time
+        fits.sort((a, b) => need(b) - need(a) || a.product.localeCompare(b.product) || (a.minutes ?? 1e9) - (b.minutes ?? 1e9));
         return {
           printer: p.name,
           model: p.model,
@@ -185,21 +264,24 @@ const tools = [
           queued: p.queued,
           lastFile: p.lastFile,
           options: fits.length,
-          files: fits.slice(0, per_printer).map(fileRow),
+          needed: stock ? fits.filter((e) => need(e) > 0).length : undefined,
+          files: fits.slice(0, per_printer).map((e) => fileRow(e, stock)),
         };
       });
-      return clean({ idle: printersOut, busy });
+      return clean({ idle: printersOut, busy, stockNote });
     },
   },
 ];
 
 const INSTRUCTIONS =
   "CapaTaz 3D, the foreman of the print farm: it knows which printers are idle (FDM Monster) and which ready " +
-  "G-codes of the catalog (a NAS folder; a product is a print-tool project with its size and Dolibarr id, or a product folder) fit each printer model. To decide what an idle " +
-  "printer should print use suggest_prints; to find a file, search_catalog; to see which products lack a G-code " +
-  "for a machine, missing_gcodes. If the index is empty or old, call refresh_catalog. CapaTaz is read-only and " +
-  "does not know stock or filament yet: when Dolibarr, Spoolman or Notion tools are available, use them to rank " +
-  "the options (low stock and upcoming events first, enough filament loaded) and recommend two or three; the dolibarrId of a product is its Dolibarr product id. A " +
-  "catalog file is not in FDM Monster until someone uploads it there. Answer in the user's language.";
+  "G-codes of the catalog (a NAS folder; a product is a print-tool project with its size and Dolibarr id, or a " +
+  "product folder) fit each printer model. To decide what an idle printer should print use suggest_prints; to see " +
+  "what stock is missing, production_needs; to find a file, search_catalog; to see which products lack a G-code " +
+  "for a machine, missing_gcodes. If the index is empty or old, call refresh_catalog. CapaTaz is read-only. With " +
+  "Dolibarr configured it knows stock: suggest_prints puts first the files of products below their desired stock " +
+  "(field dolibarr.toMake, already counting open customer orders). It does not know filament or events yet: when " +
+  "Spoolman or Notion tools are available, use them too (enough filament loaded, upcoming events) and recommend " +
+  "two or three. A catalog file is not in FDM Monster until someone uploads it there. Answer in the user's language.";
 
 module.exports = { tools, INSTRUCTIONS };
